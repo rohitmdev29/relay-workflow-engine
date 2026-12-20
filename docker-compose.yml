@@ -1,0 +1,55 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: relay
+      POSTGRES_USER: relay
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - relay_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relay -d relay"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  mock-world:
+    build: .
+    command: ["python", "devtools/mock_world.py", "--host", "0.0.0.0", "--port", "9210"]
+    expose:
+      - "9210"
+  api:
+    build: .
+    environment: &relay-env
+      DATABASE_URL: postgresql+psycopg://relay:${POSTGRES_PASSWORD}@db:5432/relay
+      ENVIRONMENT: production
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      BOOTSTRAP_ADMIN_KEY: ${BOOTSTRAP_ADMIN_KEY:?Set BOOTSTRAP_ADMIN_KEY in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      RELAY_WORLD_URL: ${RELAY_WORLD_URL:-http://mock-world:9210}
+      RELAY_AI_PROVIDER: ${RELAY_AI_PROVIDER:-rules}
+      RELAY_AI_BASE_URL: ${RELAY_AI_BASE_URL:-https://api.openai.com/v1}
+      RELAY_AI_API_KEY: ${RELAY_AI_API_KEY:-}
+      RELAY_AI_MODEL: ${RELAY_AI_MODEL:-gpt-4o-mini}
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      mock-world:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment: *relay-env
+    depends_on:
+      api:
+        condition: service_healthy
+      mock-world:
+        condition: service_started
+volumes:
+  relay_pgdata:

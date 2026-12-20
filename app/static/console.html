@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay Console</title>
+<style>
+:root{font-family:Inter,Segoe UI,Arial,sans-serif;color:#172334;background:#f4f7fa}body{margin:0}header{background:#142d4e;color:white;padding:18px 24px;display:flex;justify-content:space-between;align-items:center}main{max-width:1120px;margin:24px auto;padding:0 16px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.card{background:white;border:1px solid #dbe3eb;border-radius:12px;padding:18px;box-shadow:0 2px 8px #1020300a}h2{font-size:17px;margin:0 0 12px}label{display:block;font-size:13px;font-weight:600;margin:10px 0 5px}input,textarea,select{width:100%;box-sizing:border-box;border:1px solid #cbd5df;border-radius:7px;padding:9px;font:inherit}textarea{min-height:130px;font-family:Consolas,monospace;font-size:12px}button{border:0;border-radius:7px;padding:9px 13px;background:#176b87;color:white;font-weight:600;cursor:pointer;margin:6px 6px 0 0}button.secondary{background:#52677e}button.danger{background:#a43d49}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.item{padding:10px;border:1px solid #e1e7ed;border-radius:8px;margin:8px 0}.muted{color:#637386;font-size:13px}.status{font-weight:700}.output{white-space:pre-wrap;overflow-wrap:anywhere;background:#101c2b;color:#d9e8f5;padding:12px;border-radius:8px;max-height:340px;overflow:auto;font:12px Consolas,monospace}.hidden{display:none}.wide{grid-column:1/-1}@media(max-width:760px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><div><strong>RELAY</strong><div class="muted" style="color:#c6d6e7">Workflow orchestration console</div></div><div id="session" class="muted" style="color:#fff">Not signed in</div></header>
+<main>
+<section class="grid">
+<div class="card" id="loginCard"><h2>Sign in</h2><label>Email</label><input id="email" type="email" autocomplete="username" placeholder="admin@example.com"><label>Password</label><input id="password" type="password" autocomplete="current-password"><button onclick="login()">Sign in</button><button class="secondary" onclick="logout()">Sign out</button><p class="muted">Create the first admin through Swagger at /docs using the one-time setup key.</p></div>
+<div class="card"><h2>Create workflow</h2><label>Name</label><input id="wfName" value="Quick delay workflow"><label>Definition JSON</label><textarea id="definition">{
+  "start": "pause",
+  "nodes": [
+    {"id": "pause", "type": "delay", "params": {"seconds": 0}}
+  ]
+}</textarea><button onclick="createWorkflow()">Create draft</button><button class="secondary" onclick="loadWorkflows()">Refresh list</button></div>
+<div class="card"><h2>Workflows</h2><div id="workflows" class="muted">Sign in to view workflows.</div></div>
+<div class="card"><h2>Approvals</h2><div id="approvals" class="muted">No approvals loaded.</div></div>
+<div class="card wide"><h2>Run details / output</h2><div class="row"><input id="runId" placeholder="Run ID"><button onclick="loadRun()">Load run</button><button class="danger" onclick="cancelRun()">Cancel run</button></div><pre id="runOutput" class="output">No run selected.</pre></div>
+<div class="card wide"><h2>Activity</h2><pre id="activity" class="output">Ready.</pre></div>
+</section>
+</main>
+<script>
+const API='/api/v1';let token=sessionStorage.getItem('relay_token')||'';
+function log(v){document.getElementById('activity').textContent=typeof v==='string'?v:JSON.stringify(v,null,2)}
+function auth(){return token?{Authorization:'Bearer '+token}:{}}
+async function request(path,opts={}){const h={...(opts.headers||{}),...auth()};if(opts.body&&!h['Content-Type'])h['Content-Type']='application/json';const r=await fetch(API+path,{...opts,headers:h});let data;try{data=await r.json()}catch{data=await r.text()}if(!r.ok)throw new Error(JSON.stringify(data));return data}
+function session(){document.getElementById('session').textContent=token?'Authenticated':'Not signed in'}
+async function login(){try{const body=new URLSearchParams({username:document.getElementById('email').value,password:document.getElementById('password').value});const r=await fetch(API+'/auth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});const d=await r.json();if(!r.ok)throw new Error(JSON.stringify(d));token=d.access_token;sessionStorage.setItem('relay_token',token);session();await loadWorkflows();log('Signed in successfully.')}catch(e){log(e.message)}}
+function logout(){token='';sessionStorage.removeItem('relay_token');session();document.getElementById('workflows').textContent='Signed out.'}
+async function createWorkflow(){try{const definition=JSON.parse(document.getElementById('definition').value);const d=await request('/workflows',{method:'POST',body:JSON.stringify({name:document.getElementById('wfName').value,definition})});log(d);await loadWorkflows()}catch(e){log(e.message)}}
+async function loadWorkflows(){try{const rows=await request('/workflows');const box=document.getElementById('workflows');box.innerHTML='';for(const w of rows){const el=document.createElement('div');el.className='item';const title=document.createElement('strong');title.textContent=w.name+' · '+w.status;const meta=document.createElement('div');meta.className='muted';meta.textContent=w.id+' · v'+w.version;el.append(title,meta);const publish=document.createElement('button');publish.textContent='Publish';publish.onclick=async()=>{try{log(await request('/workflows/'+w.id+'/publish',{method:'POST'}));await loadWorkflows()}catch(e){log(e.message)}};const run=document.createElement('button');run.textContent='Run';run.onclick=async()=>{try{const d=await request('/workflows/'+w.id+'/runs',{method:'POST',body:JSON.stringify({source:'console'})});document.getElementById('runId').value=d.id;log(d);await loadRun()}catch(e){log(e.message)}};const rotate=document.createElement('button');rotate.className='secondary';rotate.textContent='Rotate webhook secret';rotate.onclick=async()=>{try{const d=await request('/workflows/'+w.id+'/webhook-secret/rotate',{method:'POST'});log(d)}catch(e){log(e.message)}};el.append(publish,run,rotate);box.append(el)}if(!rows.length)box.textContent='No workflows yet.'}catch(e){log(e.message)}}
+async function loadRun(){try{const id=document.getElementById('runId').value.trim();const d=await request('/runs/'+encodeURIComponent(id));document.getElementById('runOutput').textContent=JSON.stringify(d,null,2);await loadApprovals(id)}catch(e){log(e.message)}}
+async function cancelRun(){try{const id=document.getElementById('runId').value.trim();const d=await request('/runs/'+encodeURIComponent(id)+'/cancel',{method:'POST'});log(d);await loadRun()}catch(e){log(e.message)}}
+async function loadApprovals(runId){try{const rows=await request('/approvals?run_id='+encodeURIComponent(runId));const box=document.getElementById('approvals');box.innerHTML='';for(const a of rows){const el=document.createElement('div');el.className='item';const title=document.createElement('strong');title.textContent=a.title||a.node_id;const state=document.createElement('div');state.className='muted';state.textContent=a.status+' · '+a.id;el.append(title,state);if(a.status==='pending'){const fp=document.createElement('input');fp.placeholder='Fingerprint required for sensitive action';if(a.action_fingerprint)fp.value=a.action_fingerprint;const approve=document.createElement('button');approve.textContent='Approve';approve.onclick=()=>decide(a.id,'approved',fp.value);const reject=document.createElement('button');reject.className='danger';reject.textContent='Reject';reject.onclick=()=>decide(a.id,'rejected',fp.value);el.append(fp,approve,reject)}box.append(el)}if(!rows.length)box.textContent='No approval requests for this run.'}catch(e){log(e.message)}}
+async function decide(id,decision,fingerprint){try{const body={decision,comment:'Decision from Relay Console'};if(fingerprint)body.action_fingerprint=fingerprint;const d=await request('/approvals/'+id+'/decision',{method:'POST',body:JSON.stringify(body)});log(d);await loadRun()}catch(e){log(e.message)}}
+session();if(token)loadWorkflows();
+</script>
+</body></html>

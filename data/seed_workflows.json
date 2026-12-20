@@ -1,0 +1,74 @@
+{
+  "workflows": [
+    {
+      "id": "wf_support_triage",
+      "name": "Support triage with AI + approval",
+      "description": "Fetch order, AI-classify the message, route. Refunds wait for human approval before the sensitive refund node.",
+      "webhook_secret": "demo-secret-support",
+      "definition": {
+        "start": "fetch_order",
+        "limits": {"max_steps": 20},
+        "nodes": [
+          {"id": "fetch_order", "type": "http_request", "params": {"method": "GET", "url": "/orders/{{trigger.body.order_id}}"}, "next": "classify"},
+          {"id": "classify", "type": "ai", "params": {
+            "prompt": "Classify this customer support message about an order.\nMessage: {{trigger.body.message}}",
+            "output_schema": {"type": "object", "additionalProperties": false, "required": ["category", "priority", "summary"],
+              "properties": {"category": {"enum": ["refund", "cancel", "shipping", "other"]},
+                             "priority": {"enum": ["low", "medium", "high"]},
+                             "summary": {"type": "string", "maxLength": 200}}}}, "next": "is_refund"},
+          {"id": "is_refund", "type": "condition", "params": {"expression": "{{nodes.classify.output.category}} == 'refund'"}, "on_true": "approve_refund", "on_false": "notify_support"},
+          {"id": "approve_refund", "type": "approval", "params": {"title": "Approve refund for {{trigger.body.order_id}}", "context": {"category": "{{nodes.classify.output.category}}", "priority": "{{nodes.classify.output.priority}}", "summary": "{{nodes.classify.output.summary}}"}}, "next": "refund_order"},
+          {"id": "refund_order", "type": "order_action", "params": {"action": "refund", "order_id": "{{trigger.body.order_id}}", "amount_usd": "{{nodes.fetch_order.output.body.total_usd}}", "reason": "approved via Relay"}, "next": "notify_customer"},
+          {"id": "notify_customer", "type": "notify", "params": {"channel": "email", "to": "{{nodes.fetch_order.output.body.customer_email}}", "subject": "Your refund", "message": "Your refund for order {{trigger.body.order_id}} has been issued."}},
+          {"id": "notify_support", "type": "notify", "params": {"channel": "chat", "to": "support", "message": "Triaged {{nodes.classify.output.category}} ({{nodes.classify.output.priority}}): {{nodes.classify.output.summary}}"}}
+        ]
+      }
+    },
+    {
+      "id": "wf_expense_approval",
+      "name": "Expense approval (deterministic)",
+      "description": "Amounts over $500 need a manager approval; smaller ones are auto-approved.",
+      "webhook_secret": "demo-secret-expense",
+      "definition": {
+        "start": "check_amount",
+        "nodes": [
+          {"id": "check_amount", "type": "condition", "params": {"left": "{{trigger.body.amount_usd}}", "op": ">", "right": 500}, "on_true": "manager_approval", "on_false": "notify_auto"},
+          {"id": "manager_approval", "type": "approval", "params": {"title": "Approve ${{trigger.body.amount_usd}} expense from {{trigger.body.employee}}"}, "next": "notify_approved"},
+          {"id": "notify_approved", "type": "notify", "params": {"channel": "email", "to": "{{trigger.body.employee_email}}", "subject": "Expense approved", "message": "Your ${{trigger.body.amount_usd}} expense was approved."}},
+          {"id": "notify_auto", "type": "notify", "params": {"channel": "email", "to": "{{trigger.body.employee_email}}", "subject": "Expense auto-approved", "message": "Your ${{trigger.body.amount_usd}} expense was auto-approved."}}
+        ]
+      }
+    },
+    {
+      "id": "wf_slow_fulfillment",
+      "name": "Slow fulfillment (delay + two side effects)",
+      "description": "Used for the kill-and-resume demo: email, durable delay, chat message.",
+      "webhook_secret": "demo-secret-fulfillment",
+      "definition": {
+        "start": "fetch_order",
+        "nodes": [
+          {"id": "fetch_order", "type": "http_request", "params": {"url": "/orders/{{trigger.body.order_id}}"}, "next": "notify_received"},
+          {"id": "notify_received", "type": "notify", "params": {"channel": "email", "to": "{{nodes.fetch_order.output.body.customer_email}}", "subject": "Order received", "message": "We received order {{trigger.body.order_id}}."}, "next": "warehouse_delay"},
+          {"id": "warehouse_delay", "type": "delay", "params": {"seconds": 3}, "next": "notify_shipped"},
+          {"id": "notify_shipped", "type": "notify", "params": {"channel": "chat", "to": "fulfillment", "message": "Order {{trigger.body.order_id}} left the warehouse."}}
+        ]
+      }
+    },
+    {
+      "id": "wf_runaway",
+      "name": "Runaway polling loop (step-cap demo)",
+      "description": "Polls an order that never ships and loops forever; the engine's step cap must stop it.",
+      "webhook_secret": "demo-secret-runaway",
+      "definition": {
+        "start": "poll_shipment",
+        "limits": {"max_steps": 12},
+        "nodes": [
+          {"id": "poll_shipment", "type": "http_request", "params": {"url": "/shipments/{{trigger.body.order_id}}"}, "next": "check_shipped"},
+          {"id": "check_shipped", "type": "condition", "params": {"expression": "{{nodes.poll_shipment.output.body.status}} == 'shipped'"}, "on_true": "done", "on_false": "pause"},
+          {"id": "pause", "type": "delay", "params": {"seconds": 0}, "next": "poll_shipment"},
+          {"id": "done", "type": "notify", "params": {"channel": "chat", "to": "ops", "message": "shipped"}}
+        ]
+      }
+    }
+  ]
+}
